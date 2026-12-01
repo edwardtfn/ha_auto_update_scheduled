@@ -2407,6 +2407,13 @@ action:
                 continue_on_error: true
                 action: '{{ "hassio.host_reboot" if input_restart_type == "host" else "homeassistant.restart" }}'
 
+              # The reboot call returns before the shutdown stops this run.
+              # Hold here, so the helper stays on and the resumed run (HA Start) handles the remaining steps.
+              # If the restart didn't happen, continue after the delay.
+              - alias: "Restart - Wait for the shutdown"
+                delay:
+                  minutes: 5
+
   - alias: Set OFF helper flag  # Before the post-update actions, so a restart during them won't repeat them
     if:
       - '{{ update_process_started_entity_id | length > 0 }}'
