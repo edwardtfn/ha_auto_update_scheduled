@@ -555,7 +555,7 @@ blueprint:
               - `{{ updates_list }}` - contains the list of updates when the automation started.
               - `{{ updates_pending }}` - contains the list of updates remaining to be updated.
 
-            These actions only run when at least one update was installed.
+            These actions only run when at least one update was installed, or when a run resumes after a restart.
 
             When this automation forces a restart, they run after the restart if the
             "Update Process Started" toggle entity is set, or right before the restart otherwise.
@@ -971,11 +971,13 @@ condition:
       - condition: trigger
         id: "Out of schedule"
       - condition: template
-        value_template: >
-          {{
-            (now().day >= input_schedule_monthday_earliest or input_schedule_monthday_earliest == 0) and
-            (now().day <= input_schedule_monthday_last or input_schedule_monthday_last == 0)
-          }}
+        value_template: '{{ is_monthday_in_range }}'
+      - alias: Resume after restart  # Finishes a run started out of schedule; only out-of-schedule updates are installed
+        condition: and
+        conditions:
+          - condition: trigger
+            id: "HA Start"
+          - '{{ is_resume_after_restart }}'
 
   - condition: or
     conditions:
@@ -1022,6 +1024,11 @@ variables:
     {{
       update_process_started_entity_id | length > 0 and
       is_state(update_process_started_entity_id, "on")
+    }}
+  is_monthday_in_range: >
+    {{
+      (now().day >= input_schedule_monthday_earliest or input_schedule_monthday_earliest == 0) and
+      (now().day <= input_schedule_monthday_last or input_schedule_monthday_last == 0)
     }}
   is_out_of_schedule_mode: >
     {{
@@ -1382,6 +1389,8 @@ action:
               {%- set entities.list = entities.list + [entity] %}
             {%- endif %}
           {%- endfor %}
+        {%- elif not is_monthday_in_range %}
+          {# Resumed run outside the month-day range: no scheduled updates #}
         {%- else %}
           {# Normal mode: Include all entity types #}
           {%- for entity in [firmware_update_entities, general_update_entities,
@@ -2339,6 +2348,15 @@ action:
               log_message: "No remaining items to be updated"
           - *logbook_update
 
+  - &count_late_installs
+    alias: Count late installs  # Timed-out updates that completed later (HA 2025.4+ scoping)
+    variables:
+      installed_updates: >-
+        {{
+          installed_updates +
+          (attempted_updates | reject('in', installed_updates) | select('is_state', 'off') | list)
+        }}
+
   - alias: Restart  # Restart Home Assistant
     sequence:
       - variables:
@@ -2459,6 +2477,8 @@ action:
                 delay:
                   seconds: 15
 
+              - *count_late_installs  # Also those completed while waiting for pending operations
+
               - alias: Post-update actions before restart  # Only when the run won't resume after the restart
                 if:
                   - '{{ installed_updates | count > 0 }}'
@@ -2503,6 +2523,8 @@ action:
         target:
           entity_id: !input update_process_started_entity
         continue_on_error: true
+
+  - *count_late_installs
 
   - alias: Post-update actions  # Only after something was installed, or when resuming after a restart
     if:
