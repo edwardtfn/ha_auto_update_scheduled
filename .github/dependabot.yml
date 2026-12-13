@@ -1,0 +1,51 @@
+# .github/dependabot.yml
+#
+# Dependabot version updates configuration.
+# Monitors all `uses:` references across .github/workflows/*.yml and proposes
+# automated PRs when new versions are available, including actions pinned to a
+# commit SHA (e.g. actions/create-github-app-token in sync_legacy_repo).
+#
+# Ecosystems covered:
+#   - github-actions : all GitHub Actions used across workflows
+#
+# Documentation:
+#   https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+---
+
+version: 2
+
+updates:
+  # ---------------------------------------------------------------------------
+  # GitHub Actions
+  # Covers ALL `uses:` references in .github/workflows/*.yml, including:
+  #   - actions/*          (checkout, create-github-app-token)
+  #   - tj-actions/*       (changed-files in validate_markdown, validate_yamllint)
+  #   - DavidAnson/*       (markdownlint-cli2-action)
+  #   - gaurav-nelson/*    (github-action-markdown-link-check)
+  # Labels are left to Dependabot's defaults (`dependencies`, `github_actions`),
+  # which it creates automatically.
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    # Keep dependency updates on dev, batched with the next release
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Stockholm"
+    commit-message:
+      prefix: "ci"
+    groups:
+      # Official GitHub-maintained actions — typically safe to batch
+      actions-official:
+        patterns:
+          - "actions/*"
+      # Third-party actions used by the validation workflows
+      actions-validation:
+        patterns:
+          - "tj-actions/*"
+          - "DavidAnson/*"
+          - "gaurav-nelson/*"
+...
