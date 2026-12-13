@@ -1,6 +1,13 @@
 ---
 # Asks edwardtfn/HomeAssistant-Config to refresh its legacy copy of the
 # blueprint, so users who imported it from there keep receiving updates.
+#
+# Authentication uses a short-lived GitHub App installation token, so no
+# personal access token has to be renewed. Required configuration:
+#   - Variable `ASSISTANT_APP_CLIENT_ID`: the GitHub App's Client ID
+#   - Secret `ASSISTANT_APP_PRIVATE_KEY`: a private key of the GitHub App
+# The App must be installed on edwardtfn/HomeAssistant-Config with
+# `Contents: Read and write` (needed by the repository dispatch endpoint).
 name: Sync legacy repository
 
 # yamllint disable-line rule:truthy
@@ -19,14 +26,35 @@ jobs:
     name: Trigger sync on edwardtfn/HomeAssistant-Config
     runs-on: ubuntu-latest
     steps:
-      - name: Send repository dispatch
+      - name: Check GitHub App configuration
+        id: config
         env:
-          GH_TOKEN: ${{ secrets.LEGACY_REPO_DISPATCH_TOKEN }}
+          APP_CLIENT_ID: ${{ vars.ASSISTANT_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.ASSISTANT_APP_PRIVATE_KEY }}
         run: |
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "::warning::LEGACY_REPO_DISPATCH_TOKEN is not set; skipping (the legacy repo's daily schedule will sync)."
-            exit 0
-          fi
+          if [ -n "${APP_CLIENT_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::GitHub App is not configured; skipping (the legacy repo's daily schedule will sync)."
+          fi  # configured
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.ASSISTANT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ASSISTANT_APP_PRIVATE_KEY }}
+          owner: edwardtfn
+          repositories: HomeAssistant-Config
+          permission-contents: write
+
+      - name: Send repository dispatch
+        if: steps.config.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
           gh api repos/edwardtfn/HomeAssistant-Config/dispatches \
             -f event_type=sync-auto-update-scheduled
 ...
