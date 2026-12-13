@@ -3,7 +3,7 @@
 # Dependabot version updates configuration.
 # Monitors all `uses:` references across .github/workflows/*.yml and proposes
 # automated PRs when new versions are available, including actions pinned to a
-# commit SHA (e.g. actions/create-github-app-token in sync_legacy_repo).
+# commit SHA.
 #
 # Ecosystems covered:
 #   - github-actions : all GitHub Actions used across workflows
@@ -19,7 +19,7 @@ updates:
   # ---------------------------------------------------------------------------
   # GitHub Actions
   # Covers ALL `uses:` references in .github/workflows/*.yml, including:
-  #   - actions/*          (checkout, create-github-app-token)
+  #   - actions/*          (checkout, and any other official action)
   #   - tj-actions/*       (changed-files in validate_markdown, validate_yamllint)
   #   - DavidAnson/*       (markdownlint-cli2-action)
   #   - gaurav-nelson/*    (github-action-markdown-link-check)
