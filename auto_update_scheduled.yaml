@@ -341,6 +341,43 @@ blueprint:
               step: 1
               mode: slider
 
+        minimum_release_age:
+          name: Minimum release age
+          description: >
+            Minimum time, in hours, an update must be available before it is automatically installed.
+            This gives time for issues on brand-new releases to be found and fixed before installing them.
+
+            When set to `0` (default), this filter is disabled and updates are installed as soon as the schedule allows.
+
+            When set to a value greater than `0`, any update entity that changed in the last selected hours will be skipped.
+            This applies globally across core/OS, firmware, and general updates.
+            Once the time has passed, the update is installed on the next check within a schedule window.
+
+            Notes:
+              - The age is based on the last time the update entity changed (state or attributes),
+                so a newer release replacing a pending one restarts the count.
+              - The count also restarts when Home Assistant restarts, including restarts caused by an update.
+                If Home Assistant restarts more often than the selected time, the affected updates won't be installed.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 336
+              step: 1
+              unit_of_measurement: hours
+              mode: box
+
+        minimum_release_age_out_of_schedule:
+          name: Apply minimum release age to out of schedule entities
+          description: >
+            When enabled, the **Minimum release age** also applies to the **Out of schedule entities**,
+            which are then installed as soon as the time has passed, even if outside the schedule windows.
+
+            When disabled (default), the out of schedule entities are installed as soon as an update is detected.
+          default: false
+          selector:
+            boolean:
+
     backup_section:
       name: Backup (optional)
       icon: mdi:backup-restore
@@ -857,6 +894,7 @@ trigger_variables:
       | first | default('')
     }}
   update_out_of_schedule: !input update_out_of_schedule
+  minimum_release_age: !input minimum_release_age
 
 trigger:
   - id: HA Schedule based
@@ -907,6 +945,10 @@ trigger:
     platform: state
     entity_id: !input run_during_backup
     to: "idle"
+  - id: Release age recheck  # Catches updates reaching the minimum release age; filtered by the conditions
+    platform: time_pattern
+    minutes: "/15"
+    enabled: '{{ minimum_release_age | int(0) > 0 }}'
 
 condition:
   - condition: or
@@ -934,8 +976,18 @@ condition:
                 | rejectattr("entity_id", "in", input_update_exclusions)
                 | list | count | int(0) > 0
               }}
+      - alias: Release age recheck  # Runs only when a pending update just reached the minimum release age
+        condition: and
+        conditions:
+          - condition: trigger
+            id: "Release age recheck"
+          - '{{ is_out_of_schedule_mode or (is_schedule_window_open and release_age_matured_entities | count > 0) }}'
       - condition: and
         conditions:
+          - condition: not  # The periodic recheck is handled above, to avoid a run every 15 minutes
+            conditions:
+              - condition: trigger
+                id: "Release age recheck"
           - &schedule_window_open  # Schedule entity or any additional schedule entity is on
             condition: or
             conditions:
@@ -972,6 +1024,12 @@ condition:
         id: "Out of schedule"
       - condition: template
         value_template: '{{ is_monthday_in_range }}'
+      - alias: Release age recheck out of schedule  # Out of schedule entities ignore the month-day range
+        condition: and
+        conditions:
+          - condition: trigger
+            id: "Release age recheck"
+          - '{{ is_out_of_schedule_mode }}'
       - alias: Resume after restart  # Finishes a run started out of schedule; only out-of-schedule updates are installed
         condition: and
         conditions:
@@ -1030,9 +1088,46 @@ variables:
       (now().day >= input_schedule_monthday_earliest or input_schedule_monthday_earliest == 0) and
       (now().day <= input_schedule_monthday_last or input_schedule_monthday_last == 0)
     }}
+  input_schedule_entity: !input schedule_entity
+  input_schedule_entities_additional: !input schedule_entities_additional
+  # Template equivalent of the schedule_window_open condition, for use in variables
+  is_schedule_window_open: >
+    {% set single = [input_schedule_entity]
+                    if input_schedule_entity is string and input_schedule_entity | length > 0
+                    else [] %}
+    {% set additional = input_schedule_entities_additional
+                        if input_schedule_entities_additional is sequence
+                          and input_schedule_entities_additional is not string
+                        else ([input_schedule_entities_additional] if input_schedule_entities_additional else []) %}
+    {{ (single + additional) | select('is_state', 'on') | list | count > 0 }}
+  input_minimum_release_age_out_of_schedule: !input minimum_release_age_out_of_schedule
+  minimum_release_age_seconds: '{{ (minimum_release_age | float(0) * 3600) | int(0) }}'
+  # Pending updates that reached the minimum release age since the previous recheck.
+  # The 960 s window covers the 15-minute recheck interval plus a margin, so no update is missed.
+  release_age_matured_entities: >
+    {% set ns = namespace(list=[]) %}
+    {% if minimum_release_age_seconds | int(0) > 0 %}
+      {% for e in states.update | default([])
+                  | selectattr('state', 'eq', 'on')
+                  | selectattr('entity_id', 'in', installable_entities)
+                  | rejectattr('entity_id', 'in', input_update_exclusions) %}
+        {% set age = (now() - e.last_updated).total_seconds() %}
+        {% if (input_minimum_release_age_out_of_schedule or e.entity_id not in update_out_of_schedule) and
+              age >= minimum_release_age_seconds | int(0) and
+              age < minimum_release_age_seconds | int(0) + 960 %}
+          {% set ns.list = ns.list + [e.entity_id] %}
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+    {{ ns.list }}
   is_out_of_schedule_mode: >
     {{
       trigger.id == "Out of schedule" or
+      (
+        trigger.id == "Release age recheck" and
+        not (is_schedule_window_open and is_monthday_in_range) and
+        release_age_matured_entities | select('in', update_out_of_schedule) | list | count > 0
+      ) or
       (
         trigger.id in ["HA Start", "Automations reloaded", "Backup sensor recovered"] and
         (
@@ -1368,6 +1463,22 @@ action:
                   {% if patch >= 0 and patch < input_minimum_patch_version | int(0) %}
                     {% set ns.entities = ns.entities + [ entity.entity_id ] %}
                   {% endif %}
+                {% endif %}
+              {% endfor %}
+              {% set exclusions = exclusions + ns.entities %}
+            {% endif %}
+
+            {% if minimum_release_age_seconds | int(0) > 0 %}
+              {# Skip updates newer than the minimum release age (out of schedule entities only if enabled) #}
+              {% set ns = namespace(entities = []) %}
+              {% for entity in states.update | default([])
+                                | rejectattr('entity_id', 'in', exclusions)
+                                | selectattr('state', 'eq', 'on') %}
+                {% set entity_age = (now() - entity.last_updated).total_seconds() %}
+                {% if (input_minimum_release_age_out_of_schedule or
+                       entity.entity_id not in update_out_of_schedule) and
+                      entity_age < minimum_release_age_seconds | int(0) %}
+                  {% set ns.entities = ns.entities + [ entity.entity_id ] %}
                 {% endif %}
               {% endfor %}
               {% set exclusions = exclusions + ns.entities %}
